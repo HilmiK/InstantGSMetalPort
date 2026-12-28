@@ -650,20 +650,20 @@ kernel void gather_gradients(constant FrameUniforms& frame [[buffer(0)]], device
 	device const float* rotation [[buffer(4)]], device const half* shRest [[buffer(5)]],
 	device const ProjectedSplat* splats [[buffer(6)]], device const uint* pairCounts [[buffer(7)]],
 	device const uint* pairOffsets [[buffer(8)]], device const PairGradient* pairGradients [[buffer(9)]],
-	device SplatGradient* gradients [[buffer(10)]], uint i [[thread_position_in_grid]])
+	device SplatGradient* gradients [[buffer(10)]], device uint* visibility [[buffer(11)]],
+	uint i [[thread_position_in_grid]])
 {
 	const FrameUniforms f = frame;
 	if (i >= f.gaussianCount)
 		return;
 	const uint target = f.viewSlot * f.gaussianCount + i;
-	SplatGradient out = SplatGradient{};
 	const uint first = pairOffsets[i], end = first + pairCounts[i];
 	if (first == end || end > f.pairCapacity)
 	{
-		gradients[target] = out;
+		visibility[target] = 0;
 		return;
 	}
-	out.visible = 1;
+	SplatGradient out = SplatGradient{};
 	float3 weightAndMean(0.0f), moments(0.0f), colors(0.0f), statistics(0.0f);
 	for (uint pair = first; pair < end; ++pair)
 	{
@@ -673,7 +673,7 @@ kernel void gather_gradients(constant FrameUniforms& frame [[buffer(0)]], device
 		colors += unpacked(part.sums[2]);
 		statistics += unpacked(part.sums[3]);
 	}
-	out.nearFront = statistics.x > 0.0f ? 1u : 0u;
+	visibility[target] = statistics.x > 0.0f ? kInView | kNearFront : kInView;
 	const float3 magnitudes = abs(weightAndMean) + abs(moments) + abs(colors) + abs(statistics);
 	if (dot(magnitudes, float3(1.0f)) == 0.0f)  // hidden behind others in every tile
 	{
@@ -705,8 +705,8 @@ kernel void gather_gradients(constant FrameUniforms& frame [[buffer(0)]], device
 		+ (byDirection - direction * dot(direction, byDirection)) * inverseLength;
 
 	// As in the CUDA version, the opacity filter counts as a constant of one here.
-	const float visibility = sigmoid(g.opacity);
-	out.opacity = unit * weightAndMean.x / (kLn2 * exp2(float(s.logOpacity))) * visibility * (1.0f - visibility);
+	const float opaqueness = sigmoid(g.opacity);
+	out.opacity = unit * weightAndMean.x / (kLn2 * exp2(float(s.logOpacity))) * opaqueness * (1.0f - opaqueness);
 	for (int k = 0; k < 3; ++k)
 	{
 		out.position[k] = byPosition[k];

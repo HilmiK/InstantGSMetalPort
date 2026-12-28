@@ -136,9 +136,12 @@ struct SplatGradient
 	float rotation[4];
 	float color[3];
 	float centre[2], centreAbs[2];  // in pixels, for densification
-	uint visible;                   // the splat reached at least one tile
-	uint nearFront;                 // some pixel sees it through almost nothing
 };
+
+// What a view sees of a Gaussian. Only a Gaussian in view gets a SplatGradient, which saves writing and reading the
+// records of all the others. Their records keep what an earlier view left there.
+GS_CONSTANT uint kInView = 1;     // the splat reached at least one tile
+GS_CONSTANT uint kNearFront = 2;  // some pixel sees it through almost nothing
 
 GS_CONSTANT uint kMaxBatchViews = 4;
 GS_CONSTANT int kColorCoefficients = 1 + kShRestCoefficients;

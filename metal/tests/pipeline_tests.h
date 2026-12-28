@@ -48,7 +48,12 @@ inline Buffer uploadImage(ComputeDevice& device, const std::vector<uint>& image)
 
 inline const SplatGradient* gradientsOf(const GradientEngine& engine, uint slot, uint gaussians)
 {
-	return static_cast<const SplatGradient*>(engine.gradients()->contents()) + slot * gaussians;
+	return static_cast<const SplatGradient*>(engine.gradients().records->contents()) + slot * gaussians;
+}
+
+inline const uint* visibilityOf(const GradientEngine& engine, uint slot, uint gaussians)
+{
+	return static_cast<const uint*>(engine.gradients().visibility->contents()) + slot * gaussians;
 }
 
 inline void rendersLikeTheReference(ComputeDevice& device)
@@ -152,7 +157,7 @@ inline void differentiatesABatchAtOnce(ComputeDevice& device)
 		for (uint i = 0; i < set.count(); ++i)
 		{
 			const SplatGradient &a = gradientsOf(batch, v, set.count())[i], &b = gradientsOf(single, v, set.count())[i];
-			CHECK("the same visibility", a.visible == b.visible && a.nearFront == b.nearFront);
+			CHECK("the same visibility", visibilityOf(batch, v, set.count())[i] == visibilityOf(single, v, set.count())[i]);
 			CHECK_NEAR("the same opacity gradient", a.opacity, b.opacity, 1e-7);
 			CHECK_NEAR("the same position gradient", a.position[0], b.position[0], 1e-7);
 			largest = std::max(largest, std::abs(double(b.position[0])));
@@ -173,16 +178,21 @@ inline void leavesOutUnneededStatistics(ComputeDevice& device)
 	f.collectStatistics = 0;
 	engine.renderAndDifferentiate(model, f, target, 1);
 	double statistics = 0;
+	uint nearFront = 0;
 	for (uint i = 0; i < set.count(); ++i)
 	{
+		nearFront += visibilityOf(engine, 0, set.count())[i] & kNearFront;
+		if (visibilityOf(engine, 0, set.count())[i] == 0)
+			continue;  // it has no gradients
 		const SplatGradient &with = gradientsOf(engine, 0, set.count())[i], &without = gradientsOf(engine, 1, set.count())[i];
 		statistics += with.centreAbs[0];
-		CHECK("no statistics", without.centreAbs[0] == 0.0f && without.centreAbs[1] == 0.0f && without.nearFront == 0);
+		CHECK("no statistics", without.centreAbs[0] == 0.0f && without.centreAbs[1] == 0.0f
+			&& visibilityOf(engine, 1, set.count())[i] == kInView);
 		CHECK_NEAR("the same opacity gradient", with.opacity, without.opacity, 1e-7);
 		CHECK_NEAR("the same scale gradient", with.logScale[1], without.logScale[1], 1e-7);
 		CHECK_NEAR("the same colour gradient", with.color[2], without.color[2], 1e-7);
 	}
-	CHECK("statistics when asked for", statistics > 0);
+	CHECK("statistics when asked for", statistics > 0 && nearFront > 0);
 }
 
 inline void rendersAnEmptyView(ComputeDevice& device)
@@ -197,8 +207,32 @@ inline void rendersAnEmptyView(ComputeDevice& device)
 	const GaussianModel model = uploadGaussians(device, set);
 	engine.renderAndDifferentiate(model, f, uploadImage(device, std::vector<uint>(20 * 12, 0u)));
 	CHECK_NEAR("background", engine.pixel(7, 7).y, 0.5, 1e-3);
-	CHECK("not visible behind the camera", gradientsOf(engine, 0, 3)[1].visible == 0);
-	CHECK_NEAR("no gradient behind the camera", gradientsOf(engine, 0, 3)[1].position[0], 0.0, 0.0);
+	CHECK("not in view behind the camera", visibilityOf(engine, 0, 3)[1] == 0);
+}
+
+// A Gaussian out of view costs one word: its gradients stay as an earlier view left them, and nobody may read them.
+inline void marksGaussiansThatLeaveTheView(ComputeDevice& device)
+{
+	GaussianSet set = randomGaussians(40, -2.0f, 5);
+	FrameUniforms f = testFrame(61, 45, set.count());
+	f.lambdaL1 = 1.0f;
+	const Buffer target = uploadImage(device, std::vector<uint>(61 * 45, 0x00806040u));
+	GradientEngine engine(device);
+	engine.renderAndDifferentiate(uploadGaussians(device, set), f, target);
+	uint seen = 0, moving = 0;
+	for (uint i = 0; i < set.count(); ++i)
+	{
+		seen += visibilityOf(engine, 0, set.count())[i] & kInView;
+		moving += gradientsOf(engine, 0, set.count())[i].position[0] != 0.0f;
+	}
+	CHECK("most are in view and have gradients", seen > 20 && moving > 20);
+	for (uint i = 0; i < set.count(); ++i)
+		set.position[3 * i + 2] = -9.0f;  // behind the camera
+	engine.renderAndDifferentiate(uploadGaussians(device, set), f, target);
+	seen = 0;
+	for (uint i = 0; i < set.count(); ++i)
+		seen += visibilityOf(engine, 0, set.count())[i];
+	CHECK("none is in view any more", seen == 0);
 }
 
 inline void checkGradients(ComputeDevice& device, GaussianSet& set, const FrameUniforms& f,
@@ -298,7 +332,7 @@ inline void slicesChangeNothing(ComputeDevice& device)
 		for (uint i = 0; i < set.count(); ++i)
 		{
 			const SplatGradient &a = gradientsOf(whole, 0, set.count())[i], &b = gradientsOf(sliced, 0, set.count())[i];
-			CHECK("the same visibility", a.visible == b.visible && a.nearFront == b.nearFront);
+			CHECK("the same visibility", visibilityOf(whole, 0, set.count())[i] == visibilityOf(sliced, 0, set.count())[i]);
 			const auto compare = [&](double& worst, double& most, double x, double y) {
 				worst = std::max(worst, std::abs(x - y));
 				most = std::max(most, std::abs(x));
@@ -333,6 +367,7 @@ inline void runPipelineTests(ComputeDevice& device)
 	sortsTilesLongerThanTheLocalSort(device);
 	sortsEveryTileLength(device);
 	rendersAnEmptyView(device);
+	marksGaussiansThatLeaveTheView(device);
 	differentiatesABatchAtOnce(device);
 	leavesOutUnneededStatistics(device);
 	gradientsMatchFiniteDifferences(device);

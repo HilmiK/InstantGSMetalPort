@@ -49,38 +49,40 @@ inline float3 colorUpdate(constant AdamUniforms& u, float3 gradient, float step,
 	return step * m * inverseRoot(u, r);
 }
 
-kernel void count_visible(constant AdamUniforms& u [[buffer(0)]], device const SplatGradient* gradients [[buffer(1)]],
+kernel void count_visible(constant AdamUniforms& u [[buffer(0)]], device const uint* visibility [[buffer(1)]],
 	device atomic_uint* visibleCounts [[buffer(2)]], uint i [[thread_position_in_grid]],
 	uint lane [[thread_index_in_simdgroup]])
 {
 	for (uint v = 0; v < u.viewCount; ++v)
 	{
-		const uint visible = simd_sum(i < u.gaussianCount ? gradients[v * u.gaussianCount + i].visible : 0u);
+		const uint visible = simd_sum(i < u.gaussianCount ? visibility[v * u.gaussianCount + i] & kInView : 0u);
 		if (lane == 0 && visible != 0)
 			atomic_fetch_add_explicit(&visibleCounts[v], visible, memory_order_relaxed);
 	}
 }
 
 kernel void adam_step(constant AdamUniforms& u [[buffer(0)]], device const SplatGradient* gradients [[buffer(1)]],
-	device const uint* visibleCounts [[buffer(2)]], device float* position [[buffer(3)]],
-	device float* opacity [[buffer(4)]], device float* logScale [[buffer(5)]], device float* rotation [[buffer(6)]],
-	device float* dc [[buffer(7)]], device half* shRest [[buffer(8)]], device AdamMoments* allMoments [[buffer(9)]],
-	device DensityStatistics* statistics [[buffer(10)]], device AverageLag* lags [[buffer(11)]],
+	device const uint* visibility [[buffer(2)]],
+	device const uint* visibleCounts [[buffer(3)]], device float* position [[buffer(4)]],
+	device float* opacity [[buffer(5)]], device float* logScale [[buffer(6)]], device float* rotation [[buffer(7)]],
+	device float* dc [[buffer(8)]], device half* shRest [[buffer(9)]], device AdamMoments* allMoments [[buffer(10)]],
+	device DensityStatistics* statistics [[buffer(11)]], device AverageLag* lags [[buffer(12)]],
 	uint i [[thread_position_in_grid]])
 {
 	if (i >= u.gaussianCount)
 		return;
 	const float3 centre{position[3 * i], position[3 * i + 1], position[3 * i + 2]};
 	SplatGradient sum = SplatGradient{};
+	uint views = 0;  // that see the Gaussian
 	float3 color[kMaxBatchViews], direction[kMaxBatchViews];
 	float inverseCounts = 0.0f, magnitude = 0.0f, length2D = 0.0f, absoluteLength = 0.0f;
 	for (uint v = 0; v < u.viewCount; ++v)
 	{
 		color[v] = direction[v] = float3(0.0f);
-		const SplatGradient g = gradients[v * u.gaussianCount + i];
-		if (g.visible == 0)
+		if ((visibility[v * u.gaussianCount + i] & kInView) == 0)
 			continue;
-		++sum.visible;
+		const SplatGradient g = gradients[v * u.gaussianCount + i];
+		++views;
 		inverseCounts += 1.0f / float(max(visibleCounts[v], 1u));
 		for (int k = 0; k < 3; ++k)
 		{
@@ -108,13 +110,13 @@ kernel void adam_step(constant AdamUniforms& u [[buffer(0)]], device const Splat
 		for (int k = 0; k < 3; ++k)
 			lag.logScale[k] *= u.averageDecay;
 	}
-	if (sum.visible != 0)
+	if (views != 0)
 	{
 		if (u.collectStatistics != 0)
 		{
 			statistics[i].gradient += length2D;
 			statistics[i].absoluteGradient += absoluteLength;
-			statistics[i].views += sum.visible;
+			statistics[i].views += views;
 			statistics[i].everVisible = 1;
 		}
 		device AdamMoments& moments = allMoments[i];

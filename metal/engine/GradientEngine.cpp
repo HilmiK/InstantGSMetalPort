@@ -136,7 +136,7 @@ void GradientEngine::encodeBackward(const GaussianModel& m, const FrameUniforms&
 	device_.dispatch(Kernel::BackpropTiles, &f, sizeof(f), {tileStarts_[f.viewSlot], tileCursors_, entries_, pairSplat_, splats_,
 		exit_, depths_, pixelGradient_, pairGradients_, slices_, slicePixels_}, blendGroups_);
 	dispatch(Kernel::GatherGradients, {m.position, m.opacity, m.logScale, m.rotation, m.shRest, splats_, pairCounts_,
-		pairOffsets_, pairGradients_, gradients_}, groupsFor(m.count, kItemGroup));
+		pairOffsets_, pairGradients_, gradients_.records, gradients_.visibility}, groupsFor(m.count, kItemGroup));
 }
 
 void GradientEngine::encode(const GaussianModel& m, FrameUniforms f, const Buffer* target)
@@ -192,7 +192,8 @@ void GradientEngine::encodeView(const GaussianModel& m, const FrameUniforms& fra
 {
 	if (target->size() < size_t(frame.width) * frame.height * sizeof(uint) || viewSlot >= kMaxBatchViews)
 		throw std::invalid_argument("the target must have the size of the frame, and the slot must exist");
-	reserve(gradients_, size_t(kMaxBatchViews) * m.count * sizeof(SplatGradient));
+	reserve(gradients_.records, size_t(kMaxBatchViews) * m.count * sizeof(SplatGradient));
+	reserve(gradients_.visibility, size_t(kMaxBatchViews) * m.count * sizeof(uint));
 	FrameUniforms f = frame;
 	f.viewSlot = viewSlot;
 	encode(m, f, &target);

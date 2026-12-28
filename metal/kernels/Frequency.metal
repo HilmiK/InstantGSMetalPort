@@ -57,15 +57,16 @@ kernel void measure_frequencies(constant FrequencyUniforms& u [[buffer(0)]],
 	device const float* logScale [[buffer(3)]], device const float* rotation [[buffer(4)]],
 	device const SplatGradient* gradients [[buffer(5)]], device const half4* pixelGradient [[buffer(6)]],
 	device const half* detail [[buffer(7)]], device FrequencyStatistics* statistics [[buffer(8)]],
-	device ProbeStatistics* probes [[buffer(9)]], uint i [[thread_position_in_grid]])
+	device ProbeStatistics* probes [[buffer(9)]], device const uint* visibility [[buffer(10)]],
+	uint i [[thread_position_in_grid]])
 {
 	const FrameUniforms f = u.frame;
-	if (i >= f.gaussianCount)
+	if (i >= f.gaussianCount || (visibility[f.viewSlot * f.gaussianCount + i] & kNearFront) == 0)
 		return;
 	device const SplatGradient& gradient = gradients[f.viewSlot * f.gaussianCount + i];
 	const float2 slope = 0.5f * float2{gradient.centre[0] * float(f.width), gradient.centre[1] * float(f.height)};
 	const RawGaussian g = loadGaussian(position, opacity, logScale, rotation, i);
-	if (gradient.nearFront == 0 || !(1.0f / (1.0f + exp(-g.opacity)) > u.minOpacity)
+	if (!(1.0f / (1.0f + exp(-g.opacity)) > u.minOpacity)
 		|| !(dot(slope, slope) > u.minGradient * u.minGradient))
 		return;
 	const ProjectionTerms t = projectionTerms(g, f);

@@ -2,6 +2,7 @@
 #pragma once
 #include "GaussianModel.h"
 #include "Rearrangement.h"
+#include "ViewGradients.h"
 
 struct AdamRates
 {
@@ -29,10 +30,9 @@ class AdamOptimizer
 public:
 	AdamOptimizer(ComputeDevice& device, uint gaussians);
 
-	// The gradients hold one SplatGradient per Gaussian for the first view, then for the next.
-	void step(GaussianModel& model, const Buffer& gradients, const AdamStep& step);
+	void step(GaussianModel& model, const ViewGradients& gradients, const AdamStep& step);
 	// The same without waiting: the model has moved once the device has finished. Nothing may be pending before.
-	void encodeStep(GaussianModel& model, const Buffer& gradients, const AdamStep& step);
+	void encodeStep(GaussianModel& model, const ViewGradients& gradients, const AdamStep& step);
 	DensityStatistics* statistics() const { return static_cast<DensityStatistics*>(statistics_->contents()); }
 	// The average squared opacity gradient of a Gaussian, corrected for its start at zero. Only ratios matter.
 	float opacityMeanSquare(uint gaussian, float beta2, int iteration) const;

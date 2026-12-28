@@ -10,7 +10,8 @@ struct OptimizerScene
 	static constexpr uint kUnseen = 5, kSeenWithoutGradient = 9;
 	explicit OptimizerScene(ComputeDevice& device)
 		: set(randomGaussians(kCount, -2.0f, 21)), model(uploadGaussians(device, set)), optimizer(device, kCount),
-		  gradients(device.makeBuffer(kViews * kCount * sizeof(SplatGradient)))
+		  gradients{device.makeBuffer(kViews * kCount * sizeof(SplatGradient)),
+			  device.makeBuffer(kViews * kCount * sizeof(uint))}
 	{
 		std::mt19937 generator(4);
 		const auto uniform = [&] { return (float(generator() >> 8) / 16777216.0f - 0.5f) * 2e-4f; };
@@ -19,9 +20,13 @@ struct OptimizerScene
 			{
 				SplatGradient& g = at(v, i);
 				g = SplatGradient{};
+				seen(v, i) = 0;
 				if (i == kUnseen || (i % 7 == 3 && v == 1))
+				{
+					g.opacity = g.position[1] = g.logScale[2] = g.color[0] = 1e-3f;  // left by an earlier view
 					continue;
-				g.visible = 1;
+				}
+				seen(v, i) = kInView;
 				if (i == kSeenWithoutGradient)
 					continue;
 				for (int k = 0; k < 3; ++k)
@@ -56,12 +61,15 @@ struct OptimizerScene
 	}
 	SplatGradient& at(uint view, uint i)
 	{
-		return static_cast<SplatGradient*>(gradients->contents())[view * kCount + i];
+		return static_cast<SplatGradient*>(gradients.records->contents())[view * kCount + i];
 	}
+	// What the optimizer may use of a view: nothing when the Gaussian is out of it.
+	SplatGradient counted(uint view, uint i) { return seen(view, i) ? at(view, i) : SplatGradient{}; }
+	uint& seen(uint view, uint i) { return static_cast<uint*>(gradients.visibility->contents())[view * kCount + i]; }
 	GaussianSet set;
 	GaussianModel model;
 	AdamOptimizer optimizer;
-	Buffer gradients;
+	ViewGradients gradients;
 	AdamStep step{};
 };
 
@@ -102,7 +110,10 @@ inline void updatesLikeAdam(ComputeDevice& device)
 		const auto sum = [&](auto part) {
 			double total = 0;
 			for (uint v = 0; v < scene.kViews; ++v)
-				total += part(scene.at(v, i), v);
+			{
+				const SplatGradient gradient = scene.counted(v, i);
+				total += part(gradient, v);
+			}
 			return total;
 		};
 		const auto single = [&](const char* name, const std::vector<float>& before, const std::vector<float>& now,
@@ -202,7 +213,7 @@ inline void appliesTheRegularizers(ComputeDevice& device)
 	double visible[AdamStep::kMaxViews] = {};
 	for (uint v = 0; v < plain.kViews; ++v)
 		for (uint i = 0; i < plain.kCount; ++i)
-			visible[v] += plain.at(v, i).visible;
+			visible[v] += plain.seen(v, i);
 	for (uint i = 0; i < plain.kCount; ++i)
 	{
 		if (i == plain.kUnseen || i == plain.kSeenWithoutGradient)
@@ -210,8 +221,8 @@ inline void appliesTheRegularizers(ComputeDevice& device)
 		double inverseCounts = 0, opacityGradient = 0;
 		for (uint v = 0; v < plain.kViews; ++v)
 		{
-			inverseCounts += plain.at(v, i).visible ? 1.0 / visible[v] : 0.0;
-			opacityGradient += plain.at(v, i).opacity;
+			inverseCounts += plain.seen(v, i) ? 1.0 / visible[v] : 0.0;
+			opacityGradient += plain.counted(v, i).opacity;
 		}
 		const auto penalty = [&](double gradient, double lossGradient, double rate) {
 			const double root = std::sqrt((1 - plain.step.beta2) * lossGradient * lossGradient);
@@ -225,7 +236,7 @@ inline void appliesTheRegularizers(ComputeDevice& device)
 		{
 			double g = 0;
 			for (uint v = 0; v < plain.kViews; ++v)
-				g += plain.at(v, i).logScale[k];
+				g += plain.counted(v, i).logScale[k];
 			const double shrink = penalty(1e-4 * std::exp(plain.set.logScale[3 * i + k]), g, plain.step.rates.scale);
 			CHECK_NEAR("scale step", b.logScale[3 * i + k] - a.logScale[3 * i + k], -shrink, 0.01 * shrink + 1e-5);
 		}
@@ -246,10 +257,10 @@ inline void collectsDensityStatistics(ComputeDevice& device)
 		uint views = 0;
 		for (uint v = 0; v < scene.kViews; ++v)
 		{
-			const SplatGradient& g = scene.at(v, i);
+			const SplatGradient g = scene.counted(v, i);
 			gradient += std::hypot(g.centre[0] * 40.0, g.centre[1] * (30.0 + v));
 			absolute += std::hypot(g.centreAbs[0] * 40.0, g.centreAbs[1] * (30.0 + v));
-			views += g.visible;
+			views += scene.seen(v, i);
 		}
 		const DensityStatistics& s = scene.optimizer.statistics()[i];
 		CHECK("views", s.views == 2 * views);

@@ -23,6 +23,7 @@ void FrequencyMeter::measure(const GaussianModel& m, const GradientEngine& engin
 	frame.viewSlot = viewSlot;
 	const FrequencyUniforms u{frame, s.minOpacity, s.minGradient, s.highThreshold, s.lowThreshold, s.probeRadius, seed};
 	device_->dispatch(Kernel::MeasureFrequencies, &u, sizeof(u), {m.position, m.opacity, m.logScale, m.rotation,
-		engine.gradients(), engine.pixelGradient(), detailMap, statistics_, probes_}, groupsFor(m.count, kItemGroup));
+		engine.gradients().records, engine.pixelGradient(), detailMap, statistics_, probes_, engine.gradients().visibility},
+		groupsFor(m.count, kItemGroup));
 	device_->finish();
 }

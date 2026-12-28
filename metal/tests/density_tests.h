@@ -127,12 +127,13 @@ inline void splitsAlongTheLongAxis(ComputeDevice& device)
 inline void feelGradients(DensityScene& s, auto opacityGradient)
 {
 	const uint count = s.scene.model.count;
-	const Buffer gradients = s.device.makeBuffer(count * sizeof(SplatGradient));
-	SplatGradient* g = static_cast<SplatGradient*>(gradients->contents());
+	const ViewGradients gradients{s.device.makeBuffer(count * sizeof(SplatGradient)),
+		s.device.makeBuffer(count * sizeof(uint))};
+	SplatGradient* g = static_cast<SplatGradient*>(gradients.records->contents());
 	for (uint i = 0; i < count; ++i)
 	{
 		g[i] = SplatGradient{};
-		g[i].visible = 1;
+		static_cast<uint*>(gradients.visibility->contents())[i] = kInView;
 		g[i].opacity = opacityGradient(i);
 	}
 	AdamStep step{};
@@ -184,6 +185,7 @@ inline void keepsTheOptimizerState(ComputeDevice& device)
 		for (uint i = 0; i < source.kCount; ++i)
 		{
 			source.at(v, i) = reference.at(v, origin[i]);
+			source.seen(v, i) = reference.seen(v, origin[i]);
 			moved |= origin[i] != i;
 		}
 	CHECK("the order changes", moved);

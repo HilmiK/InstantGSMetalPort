@@ -1,6 +1,7 @@
 // Renders a camera and differentiates the training loss by every Gaussian.
 #pragma once
 #include "GaussianModel.h"
+#include "ViewGradients.h"
 
 class GradientEngine
 {
@@ -18,8 +19,8 @@ public:
 	bool settle();
 
 	float3 pixel(uint x, uint y) const;
-	// One SplatGradient per Gaussian for slot 0, then for slot 1, and so on.
-	const Buffer& gradients() const { return gradients_; }
+	// Slot 0 comes first, then slot 1, and so on.
+	const ViewGradients& gradients() const { return gradients_; }
 	// The derivative of the loss by each pixel of the last view, times the number of values in the image.
 	const Buffer& pixelGradient() const { return pixelGradient_; }
 	uint pairCount() const { return pairCount_; }
@@ -42,7 +43,8 @@ private:
 	size_t pairCapacity_ = 0;
 	uint pairCount_ = 0, sliceCount_ = 0;
 	const uint sliceLength_;
-	Buffer splats_, pairCounts_, pairOffsets_, pairBlockSums_, gradients_;
+	Buffer splats_, pairCounts_, pairOffsets_, pairBlockSums_;
+	ViewGradients gradients_;
 	// Kept apart for each view of a batch, because the last word tells how many pairs the view has.
 	Buffer tileStarts_[kMaxBatchViews];
 	uint tileTotals_[kMaxBatchViews] = {};  // the tiles of each encoded view, zero for the others

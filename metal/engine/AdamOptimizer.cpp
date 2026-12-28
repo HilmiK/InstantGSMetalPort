@@ -10,16 +10,17 @@ AdamOptimizer::AdamOptimizer(ComputeDevice& device, uint gaussians)
 {
 }
 
-void AdamOptimizer::step(GaussianModel& model, const Buffer& gradients, const AdamStep& s)
+void AdamOptimizer::step(GaussianModel& model, const ViewGradients& gradients, const AdamStep& s)
 {
 	encodeStep(model, gradients, s);
 	device_->finish();
 }
 
-void AdamOptimizer::encodeStep(GaussianModel& model, const Buffer& gradients, const AdamStep& s)
+void AdamOptimizer::encodeStep(GaussianModel& model, const ViewGradients& gradients, const AdamStep& s)
 {
 	if (model.count != count_ || s.viewCount == 0 || s.viewCount > kMaxBatchViews
-		|| gradients->size() < size_t(s.viewCount) * count_ * sizeof(SplatGradient))
+		|| gradients.records->size() < size_t(s.viewCount) * count_ * sizeof(SplatGradient)
+		|| gradients.visibility->size() < size_t(s.viewCount) * count_ * sizeof(uint))
 		throw std::invalid_argument("the step does not fit the model or its gradients");
 	++steps_;
 	const double correction1 = 1.0 - std::pow(double(s.beta1), steps_);
@@ -55,8 +56,8 @@ void AdamOptimizer::encodeStep(GaussianModel& model, const Buffer& gradients, co
 	std::memset(visibleCounts_->contents(), 0, kMaxBatchViews * sizeof(uint));
 	const uint groups = groupsFor(count_, kItemGroup);
 	if (s.entropyWeight != 0.0f)
-		device_->dispatch(Kernel::CountVisible, &u, sizeof(u), {gradients, visibleCounts_}, groups);
-	device_->dispatch(Kernel::AdamStep, &u, sizeof(u), {gradients, visibleCounts_, model.position, model.opacity,
+		device_->dispatch(Kernel::CountVisible, &u, sizeof(u), {gradients.visibility, visibleCounts_}, groups);
+	device_->dispatch(Kernel::AdamStep, &u, sizeof(u), {gradients.records, gradients.visibility, visibleCounts_, model.position, model.opacity,
 		model.logScale, model.rotation, model.dc, model.shRest, moments_, statistics_, lags_}, groups);
 }
 
